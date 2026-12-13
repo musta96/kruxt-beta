@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/page-header";
-import { expandClassBreak, parseClassSeriesDraft, previewClassSeries, type ClassSeriesDraft } from "@/services/class-series";
+import { CLASS_SERIES_LIMITS, CLASS_WEEKDAYS as DAYS, weeklyBandIssue, summarizeClassBreaks, expandClassBreak, parseClassSeriesDraft, previewClassSeries, type ClassSeriesDraft } from "@/services/class-series";
 import { useAuth } from "@/contexts/auth-context";
 import { useGym } from "@/contexts/gym-context";
 import { createAdminSupabaseClient } from "@/services/supabase-client";
@@ -14,7 +14,7 @@ import { clearPending, loadPending, savePending, reconcilePending, PENDING_NOTIC
 
 const INPUT = "w-full min-w-0 rounded-lg border border-border bg-kruxt-panel px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-kruxt-accent";
 const BUTTON = "rounded-button border border-border px-3 py-2 text-sm font-medium hover:bg-kruxt-panel focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kruxt-accent disabled:opacity-50";
-const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const SLOT_LIMIT = CLASS_SERIES_LIMITS.slots;
 type WeeklyGroup = { id: string; startTime: string; endTime: string; days: number[]; slotIds: Record<number,string> };
 function groupsFromDraft(draft: ClassSeriesDraft): WeeklyGroup[] {
   const groups: WeeklyGroup[] = [];
@@ -151,9 +151,13 @@ function SeriesWorkspace({ viewerId, gymId }: { viewerId: string; gymId: string 
       weekday, startTime: group.startTime, endTime: group.endTime }))) });
   }
 
+  const bandIssue = weeklyBandIssue(groups);
+  const pendingBreak = Boolean(holiday || holidayEnd);
+
   function buildPreview() {
     if (locked) return;
     try {
+      if (bandIssue || pendingBreak) return;
       const identified = {
         ...draft, id: draft.id || crypto.randomUUID(),
         slots: draft.slots.map((slot) => ({ ...slot, id: slot.id || crypto.randomUUID() }))
@@ -241,7 +245,7 @@ function SeriesWorkspace({ viewerId, gymId }: { viewerId: string; gymId: string 
               <div key={group.id} className="min-w-0 space-y-3 border-b border-border pb-4">
                 <fieldset className="min-w-0"><legend className="mb-2 text-xs text-muted-foreground">Days for time band {index+1}</legend>
                   <div className="grid grid-cols-4 gap-x-3 gap-y-2 sm:grid-cols-7">
-                    {DAYS.map((day, i)=><label key={day} className="flex min-h-10 items-center gap-2 text-sm"><input type="checkbox" aria-label={`${day} for time band ${index+1}`} checked={group.days.includes(i+1)} onChange={event=>changeGroups(groups.map(row=>row.id!==group.id?row:{...row,days:event.target.checked?[...row.days,i+1].sort((a,b)=>a-b):row.days.filter(value=>value!==i+1)}))}/><span title={day}>{day.slice(0,3)}</span></label>)}
+                    {DAYS.map((day, i)=><label key={day} className="flex min-h-10 items-center gap-2 text-sm"><input type="checkbox" aria-label={`${day} for time band ${index+1}`} disabled={draft.slots.length >= SLOT_LIMIT && !group.days.includes(i+1)} checked={group.days.includes(i+1)} onChange={event=>changeGroups(groups.map(row=>row.id!==group.id?row:{...row,days:event.target.checked?[...row.days,i+1].sort((a,b)=>a-b):row.days.filter(value=>value!==i+1)}))}/><span title={day}>{day.slice(0,3)}</span></label>)}
                   </div>
                 </fieldset>
                 <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
@@ -251,15 +255,17 @@ function SeriesWorkspace({ viewerId, gymId }: { viewerId: string; gymId: string 
                 </div>
               </div>
             ))}
-            <button type="button" className={BUTTON} disabled={groups.length>=4 || draft.slots.length>=28} onClick={()=>changeGroups([...groups,{id:crypto.randomUUID(),days:[],startTime:"20:00",endTime:"21:00",slotIds:{}}])}>Add time band</button>
+            <button type="button" className={BUTTON} disabled={groups.length >= SLOT_LIMIT || draft.slots.length >= SLOT_LIMIT} onClick={()=>changeGroups([...groups,{id:crypto.randomUUID(),days:[],startTime:"20:00",endTime:"21:00",slotIds:{}}])}>Add time band</button>
+            <p className="text-sm text-muted-foreground">{draft.slots.length} of {SLOT_LIMIT} weekly slots</p>
+            {bandIssue && <p role="status" className="text-sm text-kruxt-danger">{bandIssue}</p>}
           </div>
         </fieldset>
 
         <fieldset className="min-w-0 border-t border-border pt-4">
           <legend className="pr-3 text-sm font-semibold">Holiday exclusions</legend>
           <div className="flex flex-wrap items-end gap-3">
-            <label className="space-y-1 text-xs text-muted-foreground">Break starts<input type="date" min={draft.startDate} max={draft.endDate} className={INPUT} value={holiday} onChange={(event) => setHoliday(event.target.value)} /></label>
-            <label className="space-y-1 text-xs text-muted-foreground">Break ends<input type="date" min={holiday||draft.startDate} max={draft.endDate} className={INPUT} value={holidayEnd} onChange={event=>setHolidayEnd(event.target.value)} /></label>
+            <label className="space-y-1 text-xs text-muted-foreground">Break starts<input type="date" min={draft.startDate} max={draft.endDate} className={INPUT} value={holiday} onChange={(event) => { change(draft); setHoliday(event.target.value); }} /></label>
+            <label className="space-y-1 text-xs text-muted-foreground">Break ends (optional, inclusive)<input type="date" min={holiday||draft.startDate} max={draft.endDate} className={INPUT} value={holidayEnd} onChange={event => { change(draft); setHolidayEnd(event.target.value); }} /></label>
             <button type="button" className={BUTTON} disabled={!holiday || draft.excludedDates.length >= 366} onClick={() => {
               try {
                 const dates=expandClassBreak(holiday,holidayEnd||holiday);
@@ -268,13 +274,36 @@ function SeriesWorkspace({ viewerId, gymId }: { viewerId: string; gymId: string 
                 setHoliday("");setHolidayEnd("");
               }catch(cause){setError(cause instanceof Error?cause.message:"Choose valid break dates.");}
             }}>Exclude break</button>
+            {pendingBreak && <button type="button" className={BUTTON} onClick={() => {
+              setHoliday(""); setHolidayEnd(""); setError(null);
+            }}>Clear dates</button>}
           </div>
+          {pendingBreak && <p role="status" className="mt-2 text-sm text-muted-foreground">Exclude the break or clear its dates before previewing.</p>}
           <ul className="mt-3 divide-y divide-border">
-            {draft.excludedDates.map((date) => <li key={date} className="flex items-center justify-between gap-3 py-2 text-sm"><span>{date}</span><button type="button" className={BUTTON} aria-label={`Restore ${date}`} onClick={() => change({ ...draft, excludedDates: draft.excludedDates.filter((d) => d !== date) })}>Restore</button></li>)}
+            {summarizeClassBreaks(draft).map(({ dates, classes }) => {
+              const label = dates.length === 1 ? dates[0] : `${dates[0]} to ${dates[dates.length - 1]}`;
+              return <li key={dates[0]} className="py-2 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span>{label} · {classes} {classes === 1 ? "class" : "classes"} excluded</span>
+                  <button type="button" className={BUTTON} aria-label={`Restore ${label}`} onClick={() =>
+                    change({ ...draft, excludedDates: draft.excludedDates.filter(date => !dates.includes(date)) })
+                  }>{dates.length === 1 ? "Restore" : "Restore range"}</button>
+                </div>
+                {dates.length > 1 && <details>
+                  <summary className="cursor-pointer py-2">Individual dates</summary>
+                  {dates.map(date => <div key={date} className="flex items-center justify-between py-1">
+                    {date}
+                    <button type="button" className={BUTTON} aria-label={`Restore ${date}`} onClick={() =>
+                      change({ ...draft, excludedDates: draft.excludedDates.filter(d => d !== date) })
+                    }>Restore</button>
+                  </div>)}
+                </details>}
+              </li>;
+            })}
           </ul>
         </fieldset>
         <div className="flex flex-wrap gap-3">
-          <button type="submit" disabled={importing} className="rounded-button bg-kruxt-accent px-4 py-2 text-sm font-semibold text-kruxt-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kruxt-accent disabled:opacity-50">Preview occurrences</button>
+          <button type="submit" disabled={importing || !!bandIssue || pendingBreak} className="rounded-button bg-kruxt-accent px-4 py-2 text-sm font-semibold text-kruxt-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kruxt-accent disabled:opacity-50">Preview occurrences</button>
           <button type="button" disabled={!preview || importing} className={BUTTON} onClick={downloadDraft}>Download draft</button>
         </div>
         </fieldset>

@@ -30,6 +30,38 @@ export interface ClassSeriesOccurrence {
 
 export const CLASS_SERIES_LIMITS = { days: 366, slots: 28, occurrences: 1500, exclusions: 366 } as const;
 const DAY = 86400000;
+export const CLASS_WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+export function weeklyBandIssue(bands: { days: number[]; startTime: string; endTime: string }[]): string | null {
+  for (const [index, band] of bands.entries()) {
+    if (!band.days.length) return `Select a day for time band ${index + 1} or remove it.`;
+    if (!band.startTime || !band.endTime || band.endTime <= band.startTime) {
+      return `Time band ${index + 1} needs an end time after its start on the same day.`;
+    }
+    for (const day of band.days) {
+      const other = bands.findIndex((row, i) => i < index && row.days.includes(day)
+        && row.startTime < band.endTime && band.startTime < row.endTime);
+      if (other !== -1) return `Time bands ${other + 1} and ${index + 1} overlap on ${CLASS_WEEKDAYS[day - 1]}.`;
+    }
+  }
+  return null;
+}
+
+export function summarizeClassBreaks({ excludedDates, slots }: ClassSeriesDraft) {
+  const ranges: { dates: string[]; classes: number }[] = [];
+  let previous = -Infinity;
+  for (const date of [...new Set(excludedDates)].sort()) {
+    const ms = dateMs(date);
+    if (ms !== previous + DAY) ranges.push({ dates: [], classes: 0 });
+    const range = ranges[ranges.length - 1];
+    const weekday = new Date(ms).getUTCDay() || 7;
+    range.dates.push(date);
+    range.classes += slots.filter(slot => slot.weekday === weekday).length;
+    previous = ms;
+  }
+  return ranges;
+}
+
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 
 function fail(message: string): never { throw new Error(message); }

@@ -6,6 +6,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { usePlatformAuth } from "@/contexts/platform-auth-context";
 import { OperatorMfa } from "@/components/operator-mfa";
 import Link from "next/link";
+import { saveNotice } from "./save-notice";
 import {
   loadOperatorPermissionSnapshot,
   saveOperatorPermissionChanges,
@@ -144,6 +145,7 @@ function OperatorWorkspace({ client, viewerId, viewerRole }: {
   }, [mode, selectedId, loading, selected]);
 
   function resetEditor(target: string | null) {
+    if (target !== selectedId) setNotice(null);
     setDraft({});
     setReason("");
     setMode("edit");
@@ -205,20 +207,12 @@ function OperatorWorkspace({ client, viewerId, viewerRole }: {
     setReason("");
     setConfirmed(false);
     setMode("edit");
-    setNotice(`${result.confirmedKeys.length} confirmed; ${result.unconfirmedKeys.length} unconfirmed. ` +
-      (result.outcome === "complete"
-        ? "Reloading authoritative permissions."
-        : "Unconfirmed changes may or may not have applied. Verify your founder session and required MFA, then reload and review before retrying."));
+    setNotice(saveNotice(selected, result));
     // Reload owns its error: a failed read must not be reported as a failed mutation.
     const reloaded = await reload();
     if (mounted.current) {
       setSaving(false);
-      setNotice((current) => {
-        if (!current) return null;
-        return reloaded
-          ? current.replace("Reloading authoritative permissions.", "Authoritative permissions reloaded.")
-          : current.replace("Reloading authoritative permissions.", "") + " Authoritative reload failed. Current access is unavailable; reload before continuing.";
-      });
+      setNotice(saveNotice(selected, result, !!reloaded));
     }
     busy.current = false;
   }
@@ -234,7 +228,7 @@ function OperatorWorkspace({ client, viewerId, viewerRole }: {
       <p className="max-w-prose text-sm text-muted-foreground">
         Some access controls still depend on built-in roles. Catalog changes apply only to controls that check the matching permission key.
       </p>
-      {notice && <p role="status" className="border-y border-border py-3 text-sm">{notice}</p>}
+      {notice && !selected && <p role="status" className="whitespace-pre-line break-words border-y border-border py-3 text-sm">{notice}</p>}
       {error && <p role="alert" className="border-y border-kruxt-danger/40 py-3 text-sm text-kruxt-danger">{error} Reload permissions to retry.</p>}
       {viewerRole === "founder" && viewer?.role === "founder" && viewer.isActive && (
         <section aria-labelledby="founder-verification-heading" className="space-y-3 border-t border-border pt-4">
@@ -315,7 +309,7 @@ function OperatorWorkspace({ client, viewerId, viewerRole }: {
         </header>
         <div className="space-y-4 p-4 sm:p-6">
           {error && <p role="alert" className="text-sm text-kruxt-danger">{error}</p>}
-          {notice && <p role="status" className="text-sm">{notice}</p>}
+          {notice && <p role="status" className="whitespace-pre-line break-words text-sm">{notice}</p>}
           {mode === "discard" ? (
             <section aria-labelledby="discard-title" className="space-y-4">
               <h3 id="discard-title" className="font-semibold">Discard unsaved changes?</h3>

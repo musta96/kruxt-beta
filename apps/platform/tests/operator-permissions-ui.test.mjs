@@ -190,19 +190,29 @@ test("review and reason precede submission; close protects drafts and restores t
   assert.equal(await f.page.evaluate(() => document.activeElement?.textContent?.includes("compliance_admin operator")), true);
 });
 
-test("partial outcomes clear all drafts and show confirmed and unknown counts after authoritative reload", async (t) => {
+test("partial outcomes distinguish confirmed, uncertain and skipped keys only for the affected operator", async (t) => {
   const f = await fixture(t, { failWrite: 2 });
   const dialog = await f.open();
   await dialog.getByLabel("Override for Edit fixture", { exact: true }).selectOption("allow");
   await dialog.getByLabel("Override for Export fixture", { exact: true }).selectOption("allow");
-  await review(dialog, 2);
+  await dialog.getByLabel("Override for View fixture", { exact: true }).selectOption("deny");
+  await review(dialog, 3);
   await dialog.getByRole("button", { name: "Confirm permission changes" }).click();
-  await dialog.getByRole("status").filter({ hasText: "1 confirmed; 1 unconfirmed" }).waitFor();
+  const status = dialog.getByRole("status").filter({ hasText: "1 confirmed; 2 unconfirmed" });
+  await status.waitFor();
+  const text = await status.innerText();
+  assert.ok(text.includes(id(4)));
+  assert.ok(text.includes("Confirmed: platform.fixture.edit"));
+  assert.ok(text.includes("Verify before retrying: platform.fixture.export"));
+  assert.ok(text.includes("Not attempted: platform.fixture.view"));
   assert.equal(await dialog.getByLabel("Override for Edit fixture", { exact: true }).inputValue(), "allow");
   assert.equal(await dialog.getByLabel("Override for Export fixture", { exact: true }).inputValue(), "inherit");
   assert.equal(await dialog.getByLabel("Reason for changes").inputValue(), "");
   assert.equal(await dialog.getByText("Unsaved change", { exact: true }).count(), 0);
   assert.equal(f.writes.length, 2);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  const other = await f.open("analyst");
+  assert.doesNotMatch(await other.innerText(), /unconfirmed|Not attempted/);
 });
 
 test("unknown outcomes are not successful saves; MFA recovery is actionable", async (t) => {

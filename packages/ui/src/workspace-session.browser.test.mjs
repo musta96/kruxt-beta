@@ -15,16 +15,18 @@ before(async () => {
   const html = `<!doctype html><html><body><button id="open">Open gym</button><p role="status" id="status">Ready</p><script type="module">
   ${code}
   const user='fixture-user'; const source=location.port==='3100';
-  let current=source ? {user:{id:user},access_token:'SYNTHETIC_ACCESS',refresh_token:'SYNTHETIC_REFRESH'} : null;
+  let current=source || sessionStorage.getItem('signed-in') ? {user:{id:user},access_token:'SYNTHETIC_ACCESS',refresh_token:'SYNTHETIC_REFRESH'} : null;
   let installed=0; const listeners=new Set();
   const client={auth:{
     getUser:async()=>({data:{user:current?.user??null},error:null}),
     getSession:async()=>({data:{session:current},error:null}),
-    setSession:async(tokens)=>{installed++;current={...tokens,user:{id:user}};return {data:{session:current},error:null};},
+    setSession:async(tokens)=>{installed++;sessionStorage.setItem('signed-in','yes');current={...tokens,user:{id:user}};return {data:{session:current},error:null};},
     signOut:async()=>{current=null;},
     onAuthStateChange:fn=>{listeners.add(fn);return {data:{subscription:{unsubscribe:()=>listeners.delete(fn)}}};}
   }};
   const status=document.querySelector('#status');
+  listenForWorkspaceReturn({win:window,client,workspace:source?'platform':'admin',projectUrl:'https://fixture.supabase.co',
+    navigate:path=>{history.replaceState(null,'',path);status.textContent='Resumed '+path+' installed='+installed;}});
   const button=document.querySelector('#open');
   if(!source) button.textContent='Back to Platform';
   button.onclick=()=>openWorkspace({win:window,client,workspace:source?'admin':'platform',projectUrl:'https://fixture.supabase.co',
@@ -59,12 +61,26 @@ test("two real browser origins complete a clicked handoff without URL credential
     await page.getByRole("status").filter({ hasText: "Source confirmed" }).waitFor();
     assert.equal(gym.url(), "http://127.0.0.1:3000/workspace-entry");
     assert.equal(await gym.evaluate(() => sessionStorage.getItem("kruxt-workspace-return-origin")), "http://127.0.0.1:3100");
-    const returning = gym.waitForEvent("popup");
+    for (let i = 0; i < 3; i++) {
+      await gym.getByRole("button", { name: "Back to Platform" }).click();
+      await page.getByRole("status").filter({ hasText: "Resumed /tenants?gymId=fixture installed=0" }).waitFor({timeout:5000});
+      await gym.getByRole("status").filter({ hasText: "Source confirmed" }).waitFor();
+      assert.equal(page.url(), "http://127.0.0.1:3100/tenants?gymId=fixture");
+      await page.getByRole("button", { name: "Open gym" }).click();
+      await gym.getByRole("status").filter({ hasText: "Resumed /members?gymId=fixture&source=platform installed=1" }).waitFor({timeout:5000});
+      await page.getByRole("status").filter({ hasText: "Source confirmed" }).waitFor();
+      assert.equal(context.pages().length, 2);
+    }
+    await page.reload();
+    await gym.reload();
     await gym.getByRole("button", { name: "Back to Platform" }).click();
-    const platform = await returning;
-    await platform.getByRole("status").filter({ hasText: "Destination confirmed /tenants?gymId=fixture installed=0" }).waitFor();
-    await gym.getByRole("status").filter({ hasText: "Source confirmed" }).waitFor();
-    assert.equal(platform.url(), "http://127.0.0.1:3100/workspace-entry");
+    await page.getByRole("status").filter({hasText:"Resumed /tenants"}).waitFor({timeout:5000});
+    assert.equal(context.pages().length, 2);
+    await gym.close();
+    const replacement = page.waitForEvent("popup", {timeout:5000});
+    await page.getByRole("button", { name: "Open gym" }).click();
+    await (await replacement).getByRole("status").filter({hasText:"Destination confirmed"}).waitFor({timeout:5000});
+    assert.equal(context.pages().length, 2);
     assert.doesNotMatch(JSON.stringify(await context.storageState()), /SYNTHETIC_ACCESS|SYNTHETIC_REFRESH/);
   } finally { await context.close(); }
 });

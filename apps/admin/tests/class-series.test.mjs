@@ -1,6 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { previewClassSeries, validateClassSeries, parseClassSeriesDraft, prepareClassCommunication, expandClassBreak } from "../src/services/class-series.ts";
+import { previewClassSeries, validateClassSeries, parseClassSeriesDraft, prepareClassCommunication, expandClassBreak, weeklyBandIssue, summarizeClassBreaks } from "../src/services/class-series.ts";
+
+test("mixed bands identify missing days, reversed times and shared-day overlaps", () => {
+  const first = { days: [2, 4], startTime: "18:00", endTime: "19:00" };
+  const second = { days: [1, 4], startTime: "19:00", endTime: "20:00" };
+  assert.equal(weeklyBandIssue([first, second]), null);
+  assert.equal(weeklyBandIssue([first, { ...first, days: [3] }]), null);
+  assert.match(weeklyBandIssue([first, { ...second, days: [] }]), /day for time band 2/);
+  assert.match(weeklyBandIssue([first, { ...second, endTime: "18:30" }]), /band 2 needs an end/);
+  assert.match(weeklyBandIssue([first, { ...second, startTime: "18:30" }]), /1 and 2 overlap on Thursday/);
+});
+
+test("break ranges count every matching slot, retaining days without classes", () => {
+  const dates = expandClassBreak("2026-10-19", "2026-10-21");
+  const input = draft({ excludedDates: ["2026-10-25", ...dates, dates[1]] });
+  input.slots.push({ id: "early", weekday: 2, startTime: "08:00", endTime: "09:00" });
+  const ranges = summarizeClassBreaks(input);
+  assert.deepEqual(ranges, [{ dates, classes: 4 }, { dates: ["2026-10-25"], classes: 0 }]);
+  assert.equal(previewClassSeries(input).occurrences.filter(row => row.status === "excluded").length, ranges[0].classes);
+  input.excludedDates = dates.filter(date => date !== dates[1]);
+  assert.deepEqual(summarizeClassBreaks(input), [
+    { dates: [dates[0]], classes: 1 }, { dates: [dates[2]], classes: 1 }
+  ]);
+});
 
 test("holiday breaks include both endpoints and leap days", () => {
   assert.deepEqual(expandClassBreak("2028-02-28", "2028-03-01"), ["2028-02-28", "2028-02-29", "2028-03-01"]);

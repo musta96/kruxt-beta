@@ -171,6 +171,12 @@ export default function TenantsPage() {
 
   useEffect(() => {
     setReturnedGymId(new URLSearchParams(window.location.search).get("gymId"));
+    function onReturn(event: Event) {
+      setReturnedGymId((event as CustomEvent<string | null>).detail);
+      returnedRow.current?.scrollIntoView({ block: "center" });
+    }
+    window.addEventListener("kruxt:tenant-return", onReturn);
+    return () => window.removeEventListener("kruxt:tenant-return", onReturn);
   }, []);
 
   useEffect(() => {

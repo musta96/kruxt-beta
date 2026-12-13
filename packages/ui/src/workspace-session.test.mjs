@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isCurrentGymOwner, openWorkspace, receiveWorkspace, resolveWorkspaceOrigin, trustedWorkspaceOrigin } from "./workspace-session.ts";
+import { isCurrentGymOwner, listenForWorkspaceReturn, openWorkspace, receiveWorkspace, resolveWorkspaceOrigin, trustedWorkspaceOrigin } from "./workspace-session.ts";
 
 test("direct gym switching requires current ownership of the exact user and gym", () => {
   const row = { user_id: "one", gym_id: "gym", role: "leader", membership_status: "active",
@@ -131,6 +131,22 @@ test("losing the destination session during reuse never silently reinstalls it",
     expectedUser: user, prepare: async () => "/" }), /destination could not verify/);
   assert.match(failure, /sign-in changed/);
   assert.equal(f.targetClient.calls.length, 0);
+});
+
+test("paired workspace rejects a changed account without navigating, closing or sending credentials", async () => {
+  const f = pair(session);
+  f.target.navigate = () => receiveWorkspace({ win: f.target, client: f.targetClient, workspace: "admin", projectUrl,
+    onComplete() {}, onError: assert.fail });
+  const options = { win: f.source, client: f.sourceClient, workspace: "admin", projectUrl, origin: admin,
+    expectedUser: user, prepare: async () => "/" };
+  await openWorkspace(options);
+  const stop = listenForWorkspaceReturn({win:f.target, workspace:"admin", client:f.targetClient, projectUrl, navigate:assert.fail});
+  f.source.open = assert.fail;
+  f.targetClient.emit("SIGNED_IN", { ...session, user: {id:"changed"} });
+  await assert.rejects(openWorkspace({...options, timeoutMs:1000}), /destination could not verify/);
+  assert.equal(f.target.closed, false);
+  assert.doesNotMatch(JSON.stringify(f.messages), /SYNTHETIC|access_token|refresh_token/);
+  stop();
 });
 
 test("a different destination identity is never overwritten", async () => {

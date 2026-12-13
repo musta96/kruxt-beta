@@ -25,6 +25,8 @@ const LOCAL: Record<Workspace, readonly string[]> = {
   platform: ["http://localhost:3100", "http://127.0.0.1:3100"],
 };
 const RETURN_KEY = "kruxt-workspace-return-origin";
+const PAIR_KEY = "kruxt-workspace-pair";
+const peers = new WeakMap<Window, Window>();
 const PROTOCOL = "kruxt-workspace-v1";
 const TIMEOUT = 30_000;
 type Identity = { id: string };
@@ -122,6 +124,61 @@ export interface OpenWorkspaceOptions {
   timeoutMs?: number;
 }
 
+function rememberPeer(win: Window, peer: Window, binding: string) {
+  peers.set(win, peer);
+  try { win.sessionStorage.setItem(PAIR_KEY, binding); } catch { /* Tab storage can be disabled. */ }
+}
+
+function pairBinding(win: Window) {
+  try { return win.sessionStorage.getItem(PAIR_KEY); } catch { return null; }
+}
+
+function pairedTab(win: Window, origin: string, workspace: Workspace) {
+  const peer = peers.get(win) ?? (workspaceReturnOrigin(win, workspace) === origin ? win.opener : null);
+  return peer && !peer.closed && peer !== win && pairBinding(win) ? peer as Window : null;
+}
+
+/** Repeated switches verify the destination's own session. No credentials are exchanged. */
+export function listenForWorkspaceReturn(options: {
+  win: Window; client: WorkspaceClient; workspace: Workspace; projectUrl: string;
+  navigate(path: string): void;
+}) {
+  const { win, client, workspace } = options;
+  const other = workspace === "admin" ? "platform" : "admin";
+  let active = true;
+  let busy = false;
+  async function receive(event: MessageEvent) {
+    const data = message(event.data);
+    if (!active || busy || !data || data.protocol !== PROTOCOL || data.type !== "resume" ||
+        typeof data.nonce !== "string" || !/^[a-f0-9]{64}$/.test(data.nonce) ||
+        typeof data.user !== "string" || typeof data.path !== "string" ||
+        !trustedWorkspaceOrigin(event.origin, other, win.location.origin) ||
+        !trustedWorkspaceOrigin(win.location.origin, workspace, win.location.origin) ||
+        !data.pair || data.pair !== pairBinding(win)) return;
+    // A hard reload loses the parent's WindowProxy. Only its original child
+    // with the matching tab-scoped binding can restore that association.
+    const peer = event.source as Window | null;
+    if (!peer || peer === win || peer.closed) return;
+    const known = pairedTab(win, event.origin, other);
+    if (known ? known !== peer : peer.opener !== win) return;
+    const reply = (type: string) => peer.postMessage({ protocol: PROTOCOL, type, nonce: data.nonce,
+      project: data.project, user: data.user }, event.origin);
+    busy = true;
+    try {
+      if (project(options.projectUrl) !== data.project) throw new Error();
+      const path = destinationPath(data.path, workspace);
+      await verifiedSession(client, data.user);
+      if (!active || data.pair !== pairBinding(win)) return;
+      peers.set(win, peer);
+      options.navigate(path);
+      reply("complete");
+    } catch { reply("failed"); }
+    finally { busy = false; }
+  }
+  win.addEventListener("message", receive);
+  return () => { active = false; win.removeEventListener("message", receive); };
+}
+
 /** Must be called directly from a click handler, before any await. */
 export function openWorkspace(options: OpenWorkspaceOptions): Promise<void> {
   const { win, client, workspace, expectedUser } = options;
@@ -132,7 +189,8 @@ export function openWorkspace(options: OpenWorkspaceOptions): Promise<void> {
   }
   const binding = nonce(win);
   const projectId = project(options.projectUrl);
-  const opened = win.open("about:blank", "_blank");
+  const existing = pairedTab(win, origin, workspace);
+  const opened = existing ?? win.open("about:blank", "_blank");
   if (!opened) return Promise.reject(new Error("The new tab was blocked. Allow pop-ups for this site and try again."));
   const child = opened;
 
@@ -150,7 +208,14 @@ export function openWorkspace(options: OpenWorkspaceOptions): Promise<void> {
       if (done) return;
       done = true;
       cleanup();
-      if (error) { child.close(); reject(error); } else resolve();
+      if (error) {
+        if (!existing) child.close();
+        reject(error);
+      } else {
+        if (!existing) rememberPeer(win, child, binding);
+        child.focus?.();
+        resolve();
+      }
     };
     const abandoned = () => finish(new Error("Workspace switch cancelled."));
     const { data: { subscription } } = client.auth.onAuthStateChange((event, session) => {
@@ -168,7 +233,7 @@ export function openWorkspace(options: OpenWorkspaceOptions): Promise<void> {
         reject(new Error("The destination could not verify this sign-in. Check its tab or sign in there separately."));
         return;
       }
-      if ((data.type !== "ready" && data.type !== "reuse") || sent || verifying) return;
+      if (existing || (data.type !== "ready" && data.type !== "reuse") || sent || verifying) return;
       verifying = true;
       try {
         const session = await verifiedSession(client, expectedUser);
@@ -190,6 +255,14 @@ export function openWorkspace(options: OpenWorkspaceOptions): Promise<void> {
         if (done) return;
         const path = destinationPath(await options.prepare(), workspace);
         if (done) return;
+        if (existing) {
+          await verifiedSession(client, expectedUser);
+          if (done) return;
+          sent = true;
+          child.postMessage({ protocol: PROTOCOL, type: "resume", pair: pairBinding(win), nonce: binding,
+            project: projectId, user: expectedUser, path }, origin);
+          return;
+        }
         const entry = new URL("/workspace-entry", origin);
         entry.hash = new URLSearchParams({ nonce: binding, source: win.location.origin, project: projectId, user: expectedUser, next: path }).toString();
         child.location.href = entry.href;
@@ -211,10 +284,10 @@ export function receiveWorkspace(options: {
   const binding = params.get("nonce") ?? "";
   const expectedUser = params.get("user") ?? "";
   const projectId = project(options.projectUrl);
-  const opener = win.opener as Window | null;
+  const sourceTab = win.opener as Window | null;
   let path: string;
   try { path = destinationPath(params.get("next") ?? "", workspace); } catch { options.onError("Invalid workspace destination. Return to the source tab and try again."); return () => {}; }
-  if (!source || !opener || opener === win || !/^[a-f0-9]{64}$/.test(binding) || !expectedUser ||
+  if (!source || !sourceTab || sourceTab === win || !/^[a-f0-9]{64}$/.test(binding) || !expectedUser ||
       params.get("project") !== projectId || !trustedWorkspaceOrigin(win.location.origin, workspace, win.location.origin)) {
     options.onError("This workspace switch is missing its trusted source. Return to the source tab and try again.");
     return () => {};
@@ -224,6 +297,7 @@ export function receiveWorkspace(options: {
   let requested: "credentials" | "confirmed" | null = null;
   let installed = false;
   let installedToken: string | null = null;
+  const opener = sourceTab;
   const envelope = { protocol: PROTOCOL, nonce: binding, project: projectId, user: expectedUser };
   const notify = (type: string) => opener.postMessage({ ...envelope, type }, source);
   const cleanup = () => {
@@ -281,6 +355,7 @@ export function receiveWorkspace(options: {
       if (verified.error || verified.data.user?.id !== expectedUser) throw new Error("The destination could not verify your identity.");
       // This is non-secret navigation metadata, never a credential or PKCE verifier.
       try { win.sessionStorage.setItem(RETURN_KEY, source); } catch { /* Returning falls back to the approved alias. */ }
+      rememberPeer(win, opener, binding);
       done = true;
       cleanup();
       notify("complete");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { saveNotice } from "../src/app/(dashboard)/operators/save-notice.ts";
 import { loadOperatorPermissionSnapshot, saveOperatorPermissionChanges } from "../src/services/operator-permissions.ts";
 
 const viewerId = "81000000-0000-4000-8000-000000000001";
@@ -90,7 +91,22 @@ test("partial batches stop immediately and do not imply rollback or resubmit com
   const { client, state } = fixture(); state.failAt = 2;
   const result = await saveOperatorPermissionChanges(client, input([change(), change(second)]));
   assert.deepEqual(result, { confirmedKeys: [first], unconfirmedKeys: [second], outcome: "partial" });
+  const notice = saveNotice({ displayName: "Alex", userId: targetUserId }, result, true);
+  assert.ok(notice.includes(`Alex (${targetUserId}): 1 confirmed; 1 unconfirmed.`));
+  assert.ok(notice.includes(`Confirmed: ${first}\nVerify before retrying: ${second} may or may not have applied.`));
+  assert.doesNotMatch(notice, /Not attempted/);
   assert.equal(state.overrides.get(first), true); assert.equal(state.rpcCalls.length, 2);
+});
+test("lost readback distinguishes a possibly applied write from untouched keys even if reload fails", async () => {
+  const { client, state } = fixture();
+  state.failReadback = true;
+  const result = await saveOperatorPermissionChanges(client, input([change(second), change(first)]));
+  assert.equal(state.overrides.get(second), true);
+  assert.equal(state.rpcCalls.length, 1);
+  const notice = saveNotice({ displayName: "Alex", userId: targetUserId }, result, false);
+  assert.ok(notice.includes(`Verify before retrying: ${second} may or may not have applied.\nNot attempted: ${first}`));
+  assert.match(notice, /Authoritative reload failed/);
+  assert.doesNotMatch(notice, /Confirmed:|permissions reloaded/);
 });
 test("malformed acknowledgement, readback failure and identity change cannot claim success", async () => {
   for (const settings of [{ malformed: true }, { failReadback: true }, { switchAfter: true }]) {
