@@ -23,8 +23,9 @@ export function platformAuthErrorMessage(error: unknown, intent: AuthIntent = "s
   if (!code && /^(?:(?:email|sms|request) rate limit (?:exceeded|reached)|too many requests)[.!]?$/.test(message)) {
     return "Too many attempts. Wait a few minutes, then try again.";
   }
-  if (!code && /failed to fetch|fetch failed|network request failed|networkerror|load failed/.test(message)) {
-    return "Cannot reach the authentication service. Check your connection and try again.";
+  if (!code && (/failed to fetch|fetch failed|network request failed|networkerror|load failed/.test(message)
+      || /^(?:network error|the internet connection appears to be offline)(?:[.:]|$)/.test(message))) {
+    return "Cannot reach the sign-in service. Check your connection and try again. If it continues, contact support.";
   }
   return intent === "recovery"
     ? "We couldn't request a reset link. Check your connection and try again in a few minutes."

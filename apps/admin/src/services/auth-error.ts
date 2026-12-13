@@ -26,7 +26,8 @@ export function authenticationErrorMessage(error: unknown, intent: "authenticati
     if (/^(?:(?:email|sms|request) rate limit (?:exceeded|reached)|too many requests)[.!]?$/.test(message)) {
       return "Too many attempts. Wait a few minutes, then try again.";
     }
-    if (/failed to fetch|fetch failed|network request failed|networkerror|load failed/.test(message)) {
+    if (/failed to fetch|fetch failed|network request failed|networkerror|load failed/.test(message)
+      || /^(?:network error|the internet connection appears to be offline)(?:[.:]|$)/.test(message)) {
       return "Cannot reach the sign-in service. Check your connection and try again. If it continues, contact support.";
     }
     if (intent !== "recovery" && message === "invalid login credentials") return "Email or password is incorrect.";

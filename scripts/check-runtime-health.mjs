@@ -63,9 +63,42 @@ async function checkOAuthStart(provider, publicKey, fetchImpl) {
   }
 }
 
-export async function runHealthChecks({ mode = "local", publicKey, requireSocial = false,
-  requireOAuthStart = false, fetchImpl = fetch } = {}) {
+async function checkLoginOrigin([app, url], publicKey, fetchImpl) {
+  const service = `auth_${app}_connectivity`;
+  const origin = new URL(url).origin;
+  const base = `https://${ref}.supabase.co/auth/v1`;
+  const required = ["apikey", "authorization", "content-type", "x-client-info", "x-supabase-api-version"];
+  const allowsOrigin = response => [origin, "*"].includes(response.headers.get("access-control-allow-origin"));
+  const options = () => ({ redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10000) });
+  let stage = "preflight";
+  try {
+    const preflight = await fetchImpl(`${base}/token?grant_type=password`, {
+      ...options(), method: "OPTIONS", headers: { Origin: origin,
+        "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": required.join(",") }
+    });
+    const allowed = name => (preflight.headers.get("access-control-allow-" + name) ?? "").toLowerCase().split(",").map(v => v.trim());
+    const headers = allowed("headers");
+    if (!preflight.ok || !allowsOrigin(preflight) || !allowed("methods").includes("post") ||
+      !required.every(name => headers.includes(name))) {
+      return { service, ok: false, reason: "password_preflight_denied" };
+    }
+    stage = "settings";
+    const settings = await fetchImpl(`${base}/settings`, {
+      ...options(), method: "GET", headers: { Origin: origin, apikey: publicKey }
+    });
+    if (!settings.ok || !allowsOrigin(settings)) return { service, ok: false, reason: "auth_settings_unavailable" };
+    const ok = (await settings.json())?.external?.email === true;
+    return { service, ok, reason: ok ? "email_reachable_not_signed_in" : "email_provider_unverified" };
+  } catch {
+    return { service, ok: false, reason: `auth_${stage}_network_or_response_error` };
+  }
+}
+
+export async function runHealthChecks({ mode = "local", publicKey, requireSocial = false, requireLoginOrigins = false,
+  requireOAuthStart = false, requireWorkspaces = false, fetchImpl = fetch } = {}) {
   if (!["local", "hosted"].includes(mode)) throw new Error("Choose local or hosted mode.");
+  if (requireWorkspaces && mode !== "hosted") throw new Error("Workspace checks require hosted mode.");
+  if (requireLoginOrigins && mode !== "hosted") throw new Error("Login-origin checks require hosted mode.");
   if (requireSocial && mode !== "hosted") throw new Error("Social-provider readiness requires hosted mode.");
   if (requireOAuthStart && mode !== "hosted") throw new Error("OAuth-start readiness requires hosted mode.");
   if (mode === "hosted" && publicKey) validatePublicKey(publicKey);
@@ -86,6 +119,20 @@ export async function runHealthChecks({ mode = "local", publicKey, requireSocial
     }
   }
   if (mode === "hosted") {
+    if (requireWorkspaces) {
+      for (const [app, login] of hostedTargets) {
+        if (app === "web") continue;
+        const service = `${app}_workspace_entry`;
+        try {
+          const response = await fetchImpl(new URL("/workspace-entry", login).href, {
+            method: "GET", credentials: "omit", redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(10000)
+          });
+          const ok = response.status === 200 && (await response.text()).includes(`data-workspace-entry="${app}-v1"`);
+          checks.push({ service, ok, status: response.status, reason: ok ? "entry_present_not_e2e"
+            : response.status === 404 ? "entry_not_deployed" : "entry_unverified" });
+        } catch { checks.push({ service, ok: false, reason: "entry_network_or_response_error" }); }
+      }
+    }
     if (!publicKey) checks.push({ service: "auth", ok: false, reason: "public_key_not_configured" });
     else {
       try {
@@ -98,6 +145,9 @@ export async function runHealthChecks({ mode = "local", publicKey, requireSocial
           status: response.status,
           reason: response.status === 200 && body?.name === "GoTrue" ? "auth_healthy" : "auth_unavailable" });
       } catch { checks.push({ service: "auth", ok: false, reason: "auth_network_or_response_error" }); }
+      if (requireLoginOrigins) {
+        for (const target of hostedTargets) checks.push(await checkLoginOrigin(target, publicKey, fetchImpl));
+      }
       if (requireSocial) {
         let external;
         try {
@@ -126,13 +176,14 @@ export async function runHealthChecks({ mode = "local", publicKey, requireSocial
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  if (args.some(arg => !["--hosted", "--require-social", "--require-oauth-start"].includes(arg)) || new Set(args).size !== args.length) {
-    console.error("Usage: pnpm health:check [--hosted [--require-social] [--require-oauth-start]]");
+  if (args.some(arg => !["--hosted", "--require-workspaces", "--require-login-origins", "--require-social", "--require-oauth-start"].includes(arg)) || new Set(args).size !== args.length) {
+    console.error("Usage: pnpm health:check [--hosted [--require-workspaces] [--require-login-origins] [--require-social] [--require-oauth-start]]");
     process.exitCode = 1;
   } else {
     try {
       const result = await runHealthChecks({ mode: args.includes("--hosted") ? "hosted" : "local",
         publicKey: process.env.KRUXT_HEALTH_PUBLIC_KEY, requireSocial: args.includes("--require-social"),
+        requireWorkspaces: args.includes("--require-workspaces"), requireLoginOrigins: args.includes("--require-login-origins"),
         requireOAuthStart: args.includes("--require-oauth-start") });
       console.log(JSON.stringify(result, null, 2));
       process.exitCode = result.ok ? 0 : 1;

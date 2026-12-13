@@ -25,8 +25,13 @@ before(async () => {
     onAuthStateChange:fn=>{listeners.add(fn);return {data:{subscription:{unsubscribe:()=>listeners.delete(fn)}}};}
   }};
   const status=document.querySelector('#status');
-  if(source) document.querySelector('#open').onclick=()=>openWorkspace({win:window,client,workspace:'admin',projectUrl:'https://fixture.supabase.co',origin:'http://127.0.0.1:3000',expectedUser:user,prepare:async()=>'/members?gymId=fixture&source=platform'}).then(()=>status.textContent='Source confirmed').catch(()=>status.textContent='Source failed');
-  else if(location.pathname==='/workspace-entry') receiveWorkspace({win:window,client,workspace:'admin',projectUrl:'https://fixture.supabase.co',onComplete:path=>{status.textContent='Destination confirmed '+path+' installed='+installed;},onError:message=>{status.textContent=message;}});
+  const button=document.querySelector('#open');
+  if(!source) button.textContent='Back to Platform';
+  button.onclick=()=>openWorkspace({win:window,client,workspace:source?'admin':'platform',projectUrl:'https://fixture.supabase.co',
+    origin:source?'http://127.0.0.1:3000':workspaceReturnOrigin(window,'platform'),expectedUser:user,
+    prepare:async()=>source?'/members?gymId=fixture&source=platform':'/tenants?gymId=fixture'
+  }).then(()=>status.textContent='Source confirmed').catch(()=>status.textContent='Source failed');
+  if(location.pathname==='/workspace-entry') receiveWorkspace({win:window,client,workspace:source?'platform':'admin',projectUrl:'https://fixture.supabase.co',onComplete:path=>{status.textContent='Destination confirmed '+path+' installed='+installed;},onError:message=>{status.textContent=message;}});
   </script></body></html>`;
   for (const port of [3000, 3100]) {
     const server = createServer((_request, response) => { response.setHeader("Content-Type", "text/html"); response.end(html); });
@@ -54,6 +59,12 @@ test("two real browser origins complete a clicked handoff without URL credential
     await page.getByRole("status").filter({ hasText: "Source confirmed" }).waitFor();
     assert.equal(gym.url(), "http://127.0.0.1:3000/workspace-entry");
     assert.equal(await gym.evaluate(() => sessionStorage.getItem("kruxt-workspace-return-origin")), "http://127.0.0.1:3100");
+    const returning = gym.waitForEvent("popup");
+    await gym.getByRole("button", { name: "Back to Platform" }).click();
+    const platform = await returning;
+    await platform.getByRole("status").filter({ hasText: "Destination confirmed /tenants?gymId=fixture installed=0" }).waitFor();
+    await gym.getByRole("status").filter({ hasText: "Source confirmed" }).waitFor();
+    assert.equal(platform.url(), "http://127.0.0.1:3100/workspace-entry");
     assert.doesNotMatch(JSON.stringify(await context.storageState()), /SYNTHETIC_ACCESS|SYNTHETIC_REFRESH/);
   } finally { await context.close(); }
 });

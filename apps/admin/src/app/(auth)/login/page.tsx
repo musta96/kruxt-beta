@@ -266,7 +266,7 @@ export default function LoginPage() {
             {pending
               ? "Working…"
               : mode === "signin"
-                ? "Sign In"
+                ? "Sign in to gym admin"
                 : "Create account"}
           </button>
         </form>

@@ -234,7 +234,7 @@ async function signInDedicatedApp(
     (request) => new URL(request.url()).pathname.startsWith("/auth/v1/token"),
     { timeout: 30_000 },
   );
-  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  await page.getByRole("button", { name: surface === "Platform" ? "Sign in to platform" : "Sign in to gym admin", exact: true }).click();
 
   let authRequestUrl = "";
   try {

@@ -15,12 +15,20 @@ export default function WorkspaceEntryPage() {
       try {
         cancel = receiveWorkspace({ win: window, client: createPlatformSupabaseClient(), workspace: "platform",
           projectUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
-          onComplete: path => window.location.replace(path), onError: setError });
+          onComplete: path => {
+            if (!["/", "/tenants"].includes(path.split("?")[0])) {
+              setError("This destination is unavailable in this workspace. Return to the source tab and try again.");
+              return;
+            }
+            window.location.replace(path);
+          },
+          onError: setError,
+        });
       } catch { setError("Workspace sign-in is unavailable. Return to the source tab and try again."); }
     }, 0);
     return () => { window.clearTimeout(timer); cancel?.(); };
   }, []);
-  return <main className="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center gap-4 px-6">
+  return <main data-workspace-entry="platform-v1" className="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center gap-4 px-6">
     <h1 className="text-xl font-semibold">{error ? "Unable to open platform" : "Opening platform"}</h1>
     <p role={error ? "alert" : "status"} className="text-sm text-muted-foreground">{error ?? "Verifying your sign-in..."}</p>
     {error && <a href="/login" className="text-sm font-semibold text-kruxt-platform underline underline-offset-4">Sign in to this workspace</a>}

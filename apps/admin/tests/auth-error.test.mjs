@@ -24,6 +24,15 @@ test("recovery never discloses account or credential state", () => {
   assert.equal(authenticationErrorMessage(new Error("Failed to fetch"), "recovery"), offline);
 });
 
+test("network failures give fixed guidance without exposing provider details", () => {
+  for (const intent of ["authentication", "recovery"]) {
+    for (const message of ["Network Error", "Network Error: private details", "The Internet connection appears to be offline."]) {
+      assert.equal(authenticationErrorMessage(new TypeError(message), intent), offline);
+    }
+    assert.equal(authenticationErrorMessage({ status: 429, message: "Network Error" }, intent), rateLimit);
+  }
+});
+
 test("CAPTCHA errors use safe copy regardless of provider details", () => {
   for (const code of ["captcha_failed", "captcha_required", "captcha_expired"]) {
     for (const message of [undefined, "private provider body: secret-token", "Failed to fetch upstream CAPTCHA provider"]) {

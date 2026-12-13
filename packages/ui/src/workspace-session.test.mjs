@@ -62,6 +62,17 @@ test("workspace destinations reject production loopback, wildcards, credentials 
   assert.equal(trustedWorkspaceOrigin("http://localhost:3100", "platform", "http://localhost:3000"), "http://localhost:3100");
 });
 
+test("the approved preview pair stays isolated from live aliases, local origins and other previews", () => {
+  const previewAdmin = "https://kruxt-admin-git-codex-98-jour-30c7ab-edoardos-projects-61f55e37.vercel.app";
+  const previewPlatform = "https://kruxt-platform-git-codex-98-j-b7d1b8-edoardos-projects-61f55e37.vercel.app";
+  assert.equal(resolveWorkspaceOrigin("admin", previewPlatform, [admin]), previewAdmin);
+  assert.equal(resolveWorkspaceOrigin("platform", previewAdmin, [platform]), previewPlatform);
+  assert.equal(trustedWorkspaceOrigin(previewAdmin, "admin", platform), null);
+  assert.equal(trustedWorkspaceOrigin(admin, "admin", previewPlatform), null);
+  assert.equal(trustedWorkspaceOrigin(previewPlatform, "platform", "http://localhost:3000"), null);
+  assert.equal(trustedWorkspaceOrigin(previewAdmin, "admin", "https://other.vercel.app"), null);
+});
+
 test("explicit handoff verifies the same account, installs once and keeps credentials out of URLs", async () => {
   const f = pair();
   let completed;
@@ -81,6 +92,35 @@ test("explicit handoff verifies the same account, installs once and keeps creden
   cancel();
 });
 
+test("a signed-in destination verifies its own session without receiving any credentials", async () => {
+  const f = pair(session);
+  let path;
+  f.target.navigate = () => receiveWorkspace({ win: f.target, client: f.targetClient, workspace: "admin", projectUrl,
+    onComplete: value => { path = value; }, onError: assert.fail });
+  await openWorkspace({ win: f.source, client: f.sourceClient, workspace: "admin", projectUrl, origin: admin,
+    expectedUser: user, prepare: async () => "/preview?gymId=fixture" });
+  assert.equal(path, "/preview?gymId=fixture");
+  assert.deepEqual(f.messages.map(m => m.type), ["reuse", "confirmed", "complete"]);
+  assert.doesNotMatch(JSON.stringify(f.messages), /SYNTHETIC|access_token|refresh_token/);
+  assert.equal(f.targetClient.calls.length, 0);
+});
+
+test("losing the destination session during reuse never silently reinstalls it", async () => {
+  const f = pair(session);
+  const post = f.target.postMessage;
+  f.target.postMessage = (...args) => {
+    f.targetClient.auth.getSession = async () => ({ data: { session: null }, error: null });
+    post(...args);
+  };
+  let failure;
+  f.target.navigate = () => receiveWorkspace({ win: f.target, client: f.targetClient, workspace: "admin", projectUrl,
+    onComplete: assert.fail, onError: message => { failure = message; } });
+  await assert.rejects(openWorkspace({ win: f.source, client: f.sourceClient, workspace: "admin", projectUrl, origin: admin,
+    expectedUser: user, prepare: async () => "/" }), /destination could not verify/);
+  assert.match(failure, /sign-in changed/);
+  assert.equal(f.targetClient.calls.length, 0);
+});
+
 test("a different destination identity is never overwritten", async () => {
   const f = pair({ ...session, user: { id: "other-account" } });
   let failure;
@@ -89,6 +129,7 @@ test("a different destination identity is never overwritten", async () => {
   await assert.rejects(openWorkspace({ win: f.source, client: f.sourceClient, workspace: "admin", projectUrl, origin: admin,
     expectedUser: user, prepare: async () => "/" }), /destination could not verify/);
   assert.match(failure, /different account/);
+  assert.doesNotMatch(JSON.stringify(f.messages), /SYNTHETIC|access_token|refresh_token/);
   assert.equal(f.targetClient.calls.length, 0);
 });
 

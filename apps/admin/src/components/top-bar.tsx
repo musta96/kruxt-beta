@@ -38,6 +38,7 @@ export function TopBar({ sidebarCollapsed, onMenuToggle, mobileOpen }: TopBarPro
   const [pendingRequests, setPendingRequests] = useState<GymJoinRequestDirectoryItem[]>([]);
   const [notificationError, setNotificationError] = useState<string | null>(null);
   const [endingSession, setEndingSession] = useState(false);
+  const returning = useRef(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const notificationRef = useRef<HTMLDivElement>(null);
@@ -110,7 +111,14 @@ export function TopBar({ sidebarCollapsed, onMenuToggle, mobileOpen }: TopBarPro
   const isPreview = pathname.startsWith("/preview");
 
   async function endPlatformSession() {
-    if (!user || endingSession) return;
+    if (returning.current) return;
+    if (!user) {
+      setWorkspaceError("Sign in again, then retry Back to Platform.");
+      return;
+    }
+    returning.current = true;
+    let endingSupport = false;
+    let supportEnded = false;
     setEndingSession(true);
     setWorkspaceError(null);
     try {
@@ -125,6 +133,7 @@ export function TopBar({ sidebarCollapsed, onMenuToggle, mobileOpen }: TopBarPro
         ]),
         prepare: async () => {
           if (supportSessionId) {
+            endingSupport = true;
             const { data, error } = await supabase.from("gym_support_access_sessions")
               .update({ session_status: "ended", ended_at: new Date().toISOString(),
                 terminated_reason: "KRUXT operator returned to platform." })
@@ -132,14 +141,23 @@ export function TopBar({ sidebarCollapsed, onMenuToggle, mobileOpen }: TopBarPro
             if (error || data?.id !== supportSessionId || data.session_status !== "ended") {
               throw new Error("The support session could not be confirmed as ended. Retry before returning to platform.");
             }
+            supportEnded = true;
             clearSupportSession();
           }
-          return "/tenants";
+          return gymId ? `/tenants?gymId=${encodeURIComponent(gymId)}` : "/tenants";
         },
       });
     } catch (error) {
-      setWorkspaceError(error instanceof Error ? error.message : "Unable to return to platform. Try again.");
+      const message = error instanceof Error ? error.message : "Unable to return to platform. Try again.";
+      if (supportEnded) {
+        setWorkspaceError(`Support session ended. ${message}`);
+      } else if (endingSupport) {
+        setWorkspaceError("Could not confirm the support session ended. Retry Back to Platform before leaving this tab.");
+      } else {
+        setWorkspaceError(message);
+      }
     } finally {
+      returning.current = false;
       setEndingSession(false);
     }
   }
@@ -184,7 +202,7 @@ export function TopBar({ sidebarCollapsed, onMenuToggle, mobileOpen }: TopBarPro
             disabled={endingSession}
             className="inline-flex rounded-md border border-kruxt-platform/40 px-3 py-1.5 text-xs font-semibold text-kruxt-platform transition-colors hover:bg-kruxt-platform/10 disabled:opacity-50"
           >
-            {endingSession ? "Opening..." : "Back to Platform"}
+            {endingSession ? "Returning..." : "Back to Platform"}
           </button>
         )}
 

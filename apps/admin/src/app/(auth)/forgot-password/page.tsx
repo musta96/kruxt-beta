@@ -111,7 +111,7 @@ export default function ForgotPasswordPage() {
                 disabled={loading}
                 className="w-full rounded-button bg-kruxt-accent px-4 py-2.5 text-sm font-semibold text-kruxt-bg transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                {loading ? "Sending..." : "Send Reset Link"}
+                {loading ? "Sending..." : "Send reset link"}
               </button>
             </form>
 

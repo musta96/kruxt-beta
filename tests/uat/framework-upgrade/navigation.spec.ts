@@ -37,6 +37,6 @@ test("admin login renders without overflow", async ({ page }) => {
   await page.goto(`${admin}/login`);
   await expect(page).toHaveTitle("KRUXT Admin");
   await expect(page.locator("input[type=password]")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sign In", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in to gym admin", exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

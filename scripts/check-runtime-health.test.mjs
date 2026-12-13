@@ -50,6 +50,52 @@ test("network errors and failure response bodies cannot leak into reports", asyn
   assert.doesNotMatch(JSON.stringify(result), /token=private/);
 });
 
+test("workspace entry requires matching deployed pages on both origins, not a login fallback", async () => {
+  await assert.rejects(runHealthChecks({ requireWorkspaces: true, fetchImpl: () => assert.fail() }), /hosted mode/);
+  for (const status of [200, 302, 404, "wrong-app"]) {
+    const result = await runHealthChecks({ mode: "hosted", requireWorkspaces: true, publicKey: "sb_publishable_fixture",
+      fetchImpl: async (url, options) => {
+        if (!url.endsWith("/workspace-entry")) return Response.json({ name: "GoTrue" });
+        assert.equal(options.headers, undefined);
+        assert.equal(options.redirect, "manual");
+        const admin = url.includes("kruxt-admin");
+        const app = admin || status === "wrong-app" ? "admin" : "platform";
+        return new Response(`<main data-workspace-entry="${app}-v1">private_fixture</main>`, {
+          status: admin || status === "wrong-app" ? 200 : status
+        });
+      } });
+    assert.equal(result.ok, status === 200);
+    assert.equal(result.checks.find(c => c.service === "admin_workspace_entry").ok, true);
+    assert.equal(result.checks.find(c => c.service === "platform_workspace_entry").ok, status === 200);
+    assert.doesNotMatch(JSON.stringify(result), /private_fixture/);
+  }
+});
+
+test("login checks isolate origin failures without submitting credentials or reporting keys", async () => {
+  await assert.rejects(runHealthChecks({ requireLoginOrigins: true, fetchImpl: () => assert.fail() }), /hosted mode/);
+  const methods = [];
+  const result = await runHealthChecks({ mode: "hosted", requireLoginOrigins: true, publicKey: "sb_publishable_fixture",
+    fetchImpl: async (url, options) => {
+      methods.push(options.method);
+      const origin = options.headers?.Origin;
+      if (!origin) return Response.json({ name: "GoTrue" });
+      const headers = { "access-control-allow-origin": origin };
+      if (options.method === "OPTIONS") {
+        assert.equal(options.headers.apikey, undefined);
+        assert.equal(options.body, undefined);
+        return new Response(null, { headers: { ...headers, "access-control-allow-methods": "GET, POST",
+          "access-control-allow-headers": origin.includes("admin") ? "apikey" : options.headers["Access-Control-Request-Headers"] } });
+      }
+      return Response.json({ external: { email: !origin.includes("platform") } }, { headers });
+    } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.checks.slice(-3).map(c => c.reason), [
+    "email_reachable_not_signed_in", "password_preflight_denied", "email_provider_unverified"
+  ]);
+  assert.ok(methods.every(method => method === "GET" || method === "OPTIONS"));
+  assert.doesNotMatch(JSON.stringify(result), /sb_publishable_fixture/);
+});
+
 test("social readiness is opt-in, hosted-only and requires exact boolean enablement", async () => {
   await assert.rejects(runHealthChecks({ requireSocial: true, fetchImpl: () => assert.fail() }), /hosted mode/);
   const result = await runHealthChecks({ mode: "hosted", requireSocial: true, publicKey: "sb_publishable_fixture",

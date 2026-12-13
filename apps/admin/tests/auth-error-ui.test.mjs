@@ -120,7 +120,7 @@ async function fixture(t, path = "/login", { configured = false, socialProviders
     window.fixtureSocialProviders = socialProviders;
   }, { configured, socialProviders });
   await page.goto(origin + path);
-  await expect(page.getByRole("button", { name: path === "/login" ? "Sign In" : "Send Reset Link", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: path === "/login" ? "Sign in to gym admin" : "Send reset link", exact: true })).toBeEnabled();
   return page;
 }
 
@@ -130,7 +130,7 @@ for (const flow of ["signin", "signup", "reset"]) {
     if (flow === "signup") await page.getByRole("button", { name: "Sign up", exact: true }).click();
     await page.getByRole("textbox", { name: "Email", exact: true }).fill("member@example.test");
     if (flow !== "reset") await page.getByLabel("Password", { exact: true }).fill("password123");
-    const submit = page.getByRole("button", { name: flow === "reset" ? "Send Reset Link" : flow === "signup" ? "Create account" : "Sign In", exact: true });
+    const submit = page.getByRole("button", { name: flow === "reset" ? "Send reset link" : flow === "signup" ? "Create account" : "Sign in to gym admin", exact: true });
     const widget = page.getByTestId("synthetic-captcha");
     await expect(widget).toHaveAttribute("data-size", "compact");
     await submit.click();
@@ -175,7 +175,7 @@ for (const flow of ["signin", "signup", "reset"]) {
         else {
           await expect(widget).not.toHaveAttribute("data-mount", mount);
           if (flow === "signin") assert.deepEqual(await page.evaluate(() => window.fixture.redirects), ["/"]);
-          if (flow === "signup") await expect(page.getByRole("button", { name: "Sign In", exact: true })).toBeVisible();
+          if (flow === "signup") await expect(page.getByRole("button", { name: "Sign in to gym admin", exact: true })).toBeVisible();
         }
       }
     }
@@ -194,7 +194,7 @@ for (const flow of ["signin", "signup", "reset"]) {
     const widget = page.getByTestId("synthetic-captcha");
     await widget.click();
     await expect(page.getByText("Security verification complete.", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: flow === "reset" ? "Send Reset Link" : flow === "signup" ? "Create account" : "Sign In", exact: true }).click();
+    await page.getByRole("button", { name: flow === "reset" ? "Send reset link" : flow === "signup" ? "Create account" : "Sign in to gym admin", exact: true }).click();
     const expected = flow === "reset" ? generic : "Email or password is incorrect.";
     await expect(page.getByRole("alert")).toHaveText(expected);
     await expect(page.getByText("Security verification complete.", { exact: true })).toHaveCount(0);
@@ -212,7 +212,7 @@ test("configured mode switches discard verified tokens in both directions", asyn
   await page.getByRole("textbox", { name: "Email", exact: true }).fill("member@example.test");
   await page.getByLabel("Password", { exact: true }).fill("password123");
   const widget = page.getByTestId("synthetic-captcha");
-  for (const [mode, submit] of [["Sign up", "Create account"], ["Sign in", "Sign In"]]) {
+  for (const [mode, submit] of [["Sign up", "Create account"], ["Sign in", "Sign in to gym admin"]]) {
     await widget.click();
     await expect(page.getByText("Security verification complete.", { exact: true })).toBeVisible();
     const mount = await widget.getAttribute("data-mount");
@@ -273,7 +273,7 @@ for (const flow of ["signin", "signup", "reset"]) {
     if (flow === "signup") await page.getByRole("button", { name: "Sign up", exact: true }).click();
     await page.getByRole("textbox", { name: "Email", exact: true }).fill("member@example.test");
     if (flow !== "reset") await page.getByLabel("Password", { exact: true }).fill("password123");
-    const submit = page.getByRole("button", { name: flow === "reset" ? "Send Reset Link" : flow === "signup" ? "Create account" : "Sign In", exact: true });
+    const submit = page.getByRole("button", { name: flow === "reset" ? "Send reset link" : flow === "signup" ? "Create account" : "Sign in to gym admin", exact: true });
     const cases = [
       ...["captcha_failed", "captcha_required", "captcha_expired"].map(code => [{ code, message: "Failed to fetch secret-provider-token" }, captcha]),
       ...["over_request_rate_limit", "over_email_send_rate_limit", "over_sms_send_rate_limit"].map(code => [{ code, message: "secret-provider-token" }, rateLimit]),

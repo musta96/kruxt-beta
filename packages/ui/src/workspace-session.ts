@@ -1,9 +1,15 @@
 /** Explicit workspace switching only. Never use this transport for OAuth/PKCE. */
 export type Workspace = "admin" | "platform";
-const ORIGINS: Record<Workspace, readonly string[]> = {
-  admin: ["https://kruxt-admin.vercel.app", "https://kruxt-admin-owvhy089d-edoardos-projects-61f55e37.vercel.app"],
-  platform: ["https://kruxt-platform.vercel.app", "https://kruxt-platform-p3t51m7ip-edoardos-projects-61f55e37.vercel.app"],
-};
+// A deployment can only exchange sessions within its own reviewed pair.
+const PAIRS: Record<Workspace, string>[] = [
+  { admin: "https://kruxt-admin.vercel.app", platform: "https://kruxt-platform.vercel.app" },
+  { admin: "https://kruxt-admin-git-codex-98-jour-30c7ab-edoardos-projects-61f55e37.vercel.app",
+    platform: "https://kruxt-platform-git-codex-98-j-b7d1b8-edoardos-projects-61f55e37.vercel.app" },
+];
+
+function hostedPair(origin: string) {
+  return PAIRS.find(pair => pair.admin === origin || pair.platform === origin);
+}
 const LOCAL: Record<Workspace, readonly string[]> = {
   admin: ["http://localhost:3000", "http://127.0.0.1:3000"],
   platform: ["http://localhost:3100", "http://127.0.0.1:3100"],
@@ -37,7 +43,7 @@ function originOnly(value: string): string | null {
 export function trustedWorkspaceOrigin(value: string, workspace: Workspace, currentOrigin: string): string | null {
   const origin = originOnly(value);
   if (!origin) return null;
-  if (ORIGINS[workspace].includes(origin)) return origin;
+  if (hostedPair(currentOrigin)?.[workspace] === origin) return origin;
   // Local destinations are allowed only when the source is itself an approved local workspace.
   if (Object.values(LOCAL).flat().includes(currentOrigin) && LOCAL[workspace].includes(origin)) return origin;
   return null;
@@ -48,7 +54,7 @@ export function resolveWorkspaceOrigin(workspace: Workspace, currentOrigin: stri
     const origin = candidate && trustedWorkspaceOrigin(candidate, workspace, currentOrigin);
     if (origin) return origin;
   }
-  return Object.values(LOCAL).flat().includes(currentOrigin) ? LOCAL[workspace][0] : ORIGINS[workspace][0];
+  return Object.values(LOCAL).flat().includes(currentOrigin) ? LOCAL[workspace][0] : (hostedPair(currentOrigin) ?? PAIRS[0])[workspace];
 }
 
 export function workspaceReturnOrigin(win: Window, workspace: Workspace): string | null {
@@ -63,12 +69,13 @@ function project(projectUrl: string): string {
   return url.origin;
 }
 
-function destinationPath(path: string): string {
+function destinationPath(path: string, workspace: Workspace): string {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\r\n]/.test(path)) {
     throw new Error("Invalid workspace destination.");
   }
   const url = new URL(path, "https://workspace.invalid");
-  if (!["/", "/preview", "/members", "/tenants"].includes(url.pathname) || url.hash) {
+  const routes = workspace === "admin" ? ["/", "/preview", "/members"] : ["/", "/tenants"];
+  if (!routes.includes(url.pathname) || url.hash) {
     throw new Error("Invalid workspace destination.");
   }
   const permitted = new Set(["gymId", "supportSessionId", "source", "invite"]);
@@ -151,12 +158,16 @@ export function openWorkspace(options: OpenWorkspaceOptions): Promise<void> {
         reject(new Error("The destination could not verify this sign-in. Check its tab or sign in there separately."));
         return;
       }
-      if (data.type !== "ready" || sent || verifying) return;
+      if ((data.type !== "ready" && data.type !== "reuse") || sent || verifying) return;
       verifying = true;
       try {
         const session = await verifiedSession(client, expectedUser);
         if (done) return;
         sent = true;
+        if (data.type === "reuse") {
+          child.postMessage({ protocol: PROTOCOL, type: "confirmed", nonce: binding, project: projectId, user: expectedUser }, origin);
+          return;
+        }
         child.postMessage({ protocol: PROTOCOL, type: "credentials", nonce: binding, project: projectId, user: expectedUser,
           access_token: session.access_token, refresh_token: session.refresh_token }, origin);
       } catch { finish(new Error("Unable to verify your current sign-in. Switch again after signing in.")); }
@@ -167,7 +178,7 @@ export function openWorkspace(options: OpenWorkspaceOptions): Promise<void> {
       try {
         await verifiedSession(client, expectedUser);
         if (done) return;
-        const path = destinationPath(await options.prepare());
+        const path = destinationPath(await options.prepare(), workspace);
         if (done) return;
         const entry = new URL("/workspace-entry", origin);
         entry.hash = new URLSearchParams({ nonce: binding, source: win.location.origin, project: projectId, user: expectedUser, next: path }).toString();
@@ -192,7 +203,7 @@ export function receiveWorkspace(options: {
   const projectId = project(options.projectUrl);
   const opener = win.opener as Window | null;
   let path: string;
-  try { path = destinationPath(params.get("next") ?? ""); } catch { options.onError("Invalid workspace destination. Return to the source tab and try again."); return () => {}; }
+  try { path = destinationPath(params.get("next") ?? "", workspace); } catch { options.onError("Invalid workspace destination. Return to the source tab and try again."); return () => {}; }
   if (!source || !opener || opener === win || !/^[a-f0-9]{64}$/.test(binding) || !expectedUser ||
       params.get("project") !== projectId || !trustedWorkspaceOrigin(win.location.origin, workspace, win.location.origin)) {
     options.onError("This workspace switch is missing its trusted source. Return to the source tab and try again.");
@@ -200,6 +211,7 @@ export function receiveWorkspace(options: {
   }
   let done = false;
   let consumed = false;
+  let requested: "credentials" | "confirmed" | null = null;
   let installed = false;
   let installedToken: string | null = null;
   const envelope = { protocol: PROTOCOL, nonce: binding, project: projectId, user: expectedUser };
@@ -231,11 +243,13 @@ export function receiveWorkspace(options: {
   }
   async function receive(event: MessageEvent) {
     const data = message(event.data);
-    if (done || consumed || event.origin !== source || event.source !== opener || !data ||
-        data.protocol !== PROTOCOL || data.type !== "credentials" || data.nonce !== binding ||
-        data.project !== projectId || data.user !== expectedUser ||
-        typeof data.access_token !== "string" || !data.access_token ||
-        typeof data.refresh_token !== "string" || !data.refresh_token) return;
+    if (done || consumed || !requested || event.origin !== source || event.source !== opener || !data ||
+        data.protocol !== PROTOCOL || data.type !== requested || data.nonce !== binding ||
+        data.project !== projectId || data.user !== expectedUser) return;
+    const tokens = typeof data.access_token === "string" && data.access_token &&
+      typeof data.refresh_token === "string" && data.refresh_token
+      ? { access_token: data.access_token, refresh_token: data.refresh_token } : null;
+    if (requested === "credentials" && !tokens) return;
     consumed = true;
     try {
       const existing = await client.auth.getSession();
@@ -243,14 +257,11 @@ export function receiveWorkspace(options: {
       if (existing.error) throw new Error("Unable to check the current destination account.");
       if (existing.data.session) {
         if (existing.data.session.user.id !== expectedUser) throw new Error("A different account is already signed in here. Sign out in this tab before switching.");
-        const verified = await client.auth.getUser();
-        if (done) return;
-        if (verified.error || verified.data.user?.id !== expectedUser) throw new Error("Unable to verify the destination account. Sign out here before switching.");
       } else {
-        if (done) return;
+        if (requested !== "credentials" || !tokens) throw new Error("Your destination sign-in changed. Switch again from the current account.");
         installed = true;
-        installedToken = data.access_token;
-        const result = await client.auth.setSession({ access_token: data.access_token, refresh_token: data.refresh_token });
+        installedToken = tokens.access_token;
+        const result = await client.auth.setSession(tokens);
         installedToken = result.data?.session?.access_token ?? installedToken;
         if (result.error) throw new Error("The destination could not establish your sign-in.");
         if (done) { await clearInstalled(); return; }
@@ -271,6 +282,19 @@ export function receiveWorkspace(options: {
   }
   win.addEventListener("message", receive);
   win.addEventListener("pagehide", cancel);
-  notify("ready");
+  // A return trip normally already has a session. Ask only for confirmation
+  // and recheck both identities before navigating, even if another tab changes.
+  void (async () => {
+    try {
+      const current = await client.auth.getSession();
+      if (done) return;
+      if (current.error) return fail("Unable to check the current destination account.");
+      if (current.data.session && current.data.session.user.id !== expectedUser) {
+        return fail("A different account is already signed in here. Sign out in this tab before switching.");
+      }
+      requested = current.data.session ? "confirmed" : "credentials";
+      notify(current.data.session ? "reuse" : "ready");
+    } catch { fail("Unable to check the current destination account."); }
+  })();
   return () => { if (!done) { done = true; cleanup(); } };
 }

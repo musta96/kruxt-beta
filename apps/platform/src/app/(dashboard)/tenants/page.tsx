@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { usePlatformAuth } from "@/contexts/platform-auth-context";
 import { openWorkspace, resolveWorkspaceOrigin } from "@kruxt/ui/workspace-session";
@@ -164,6 +164,18 @@ export default function TenantsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const switching = useRef(false);
+  const [switchError, setSwitchError] = useState<{ gymId: string; message: string } | null>(null);
+  const [returnedGymId, setReturnedGymId] = useState<string | null>(null);
+  const returnedRow = useRef<HTMLTableRowElement>(null);
+
+  useEffect(() => {
+    setReturnedGymId(new URLSearchParams(window.location.search).get("gymId"));
+  }, []);
+
+  useEffect(() => {
+    returnedRow.current?.scrollIntoView({ block: "center" });
+  }, [returnedGymId, tenants]);
   const [featureTenant, setFeatureTenant] = useState<Tenant | null>(null);
   const [templates, setTemplates] = useState<EntitlementTemplate[]>([]);
   const [capabilities, setCapabilities] = useState<TenantCapability[]>([]);
@@ -396,11 +408,18 @@ export default function TenantsPage() {
   }
 
   async function openGymWorkspace(tenant: Tenant, mode: "manage" | "preview" | "invite") {
-    if (!user) return;
+    if (switching.current) return;
+    if (!user) {
+      setSwitchError({ gymId: tenant.id, message: "Sign in again, then retry opening this gym." });
+      return;
+    }
 
+    switching.current = true;
+    // The handoff masks prepare errors. Keep only operator-safe guidance here.
+    let preparationError: string | undefined;
     const targetPath = mode === "preview" ? "/preview" : mode === "invite" ? "/members?invite=1" : "/";
     setPendingAction(`${tenant.id}:${mode}`);
-    setError(null);
+    setSwitchError(null);
 
     try {
       await openWorkspace({
@@ -422,7 +441,10 @@ export default function TenantsPage() {
           if (grantError) throw grantError;
           const requiredScope = mode === "preview" ? "workspace.preview" : "workspace.manage";
           const grant = grants?.find(row => Array.isArray(row.permission_scope) && row.permission_scope.includes(requiredScope));
-          if (!grant) throw new Error("Approved gym support access is required before opening this workspace.");
+          if (!grant) {
+            preparationError = `Ask the gym to approve ${mode === "preview" ? "preview" : "management"} support access, then try again.`;
+            throw new Error(preparationError);
+          }
           const { data: existing, error: sessionError } = await supabase.from("gym_support_access_sessions")
             .select("id").eq("grant_id", grant.id).eq("gym_id", tenant.id)
             .eq("operator_user_id", user.id).eq("session_status", "active").limit(1);
@@ -441,8 +463,12 @@ export default function TenantsPage() {
         },
       });
     } catch (openError) {
-      setError(openError instanceof Error ? openError.message : "Unable to open gym workspace.");
+      setSwitchError({
+        gymId: tenant.id,
+        message: preparationError ?? (openError instanceof Error ? openError.message : "Check your sign-in and support access, then try again."),
+      });
     } finally {
+      switching.current = false;
       setPendingAction(null);
     }
   }
@@ -650,7 +676,12 @@ export default function TenantsPage() {
             {!loading &&
               !error &&
               filtered.map((tenant) => (
-                <tr key={tenant.id} className="border-b border-border/50 transition-colors last:border-0 hover:bg-kruxt-panel/50">
+                <tr
+                  key={tenant.id}
+                  ref={tenant.id === returnedGymId ? returnedRow : undefined}
+                  className={cn("border-b border-border/50 transition-colors last:border-0 hover:bg-kruxt-panel/50",
+                    tenant.id === returnedGymId && "bg-kruxt-platform/10")}
+                >
                   <td className="px-4 py-3">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -710,6 +741,11 @@ export default function TenantsPage() {
                         {pendingAction === `${tenant.id}:preview` ? "Opening..." : "Preview"}
                       </button>
                     </div>
+                    {switchError?.gymId === tenant.id && (
+                      <p role="alert" className="mt-2 max-w-sm whitespace-normal text-sm text-kruxt-danger">
+                        {switchError.message}
+                      </p>
+                    )}
                   </td>
                 </tr>
               ))}
