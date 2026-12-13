@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { usePlatformAuth } from "@/contexts/platform-auth-context";
-import { openWorkspace, resolveWorkspaceOrigin } from "@kruxt/ui/workspace-session";
+import { isCurrentGymOwner, openWorkspace, resolveWorkspaceOrigin } from "@kruxt/ui/workspace-session";
 
 type TenantStatus = "active" | "private" | "onboarding";
 type CapabilityCategory = "billing" | "operations" | "growth" | "compliance" | "limits";
@@ -148,11 +148,11 @@ function valueChipStyles(enabled: boolean): string {
     : "border-kruxt-danger/30 bg-kruxt-danger/10 text-kruxt-danger";
 }
 
-function buildAdminPath(gymId: string, path: string, sessionId: string): string {
+function buildAdminPath(gymId: string, path: string, sessionId: string | null): string {
   const url = new URL(path, "https://workspace.invalid");
   url.searchParams.set("gymId", gymId);
   url.searchParams.set("source", "platform");
-  url.searchParams.set("supportSessionId", sessionId);
+  if (sessionId) url.searchParams.set("supportSessionId", sessionId);
   return url.pathname + url.search;
 }
 
@@ -431,7 +431,13 @@ export default function TenantsPage() {
           process.env.NEXT_PUBLIC_ADMIN_APP_URL,
         ]),
         prepare: async () => {
-          // Switching never grants access. Only an already-approved grant can open a session.
+          const owner = await supabase.from("gym_memberships")
+            .select("gym_id,user_id,role,membership_status,started_at,ends_at")
+            .eq("gym_id", tenant.id).eq("user_id", user.id).eq("role", "leader").maybeSingle();
+          if (!owner.error && isCurrentGymOwner(owner.data, tenant.id, user.id)) {
+            return buildAdminPath(tenant.id, targetPath, null);
+          }
+          // Delegated access always requires a current grant for this exact gym and scope.
           const now = new Date().toISOString();
           const { data: grants, error: grantError } = await supabase.from("gym_support_access_grants")
             .select("id,permission_scope,starts_at,ends_at")

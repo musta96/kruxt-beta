@@ -1,5 +1,15 @@
 /** Explicit workspace switching only. Never use this transport for OAuth/PKCE. */
 export type Workspace = "admin" | "platform";
+
+// Only an existing personal gym ownership can replace a delegated support grant.
+export function isCurrentGymOwner(row: unknown, gymId: string, userId: string, now = Date.now()): boolean {
+  const membership = message(row);
+  if (!membership || !gymId || !userId || membership.gym_id !== gymId || membership.user_id !== userId ||
+      membership.role !== "leader" || membership.membership_status !== "active") return false;
+  const { started_at, ends_at } = membership;
+  return typeof started_at === "string" && Date.parse(started_at) <= now &&
+    (ends_at === null || (typeof ends_at === "string" && Date.parse(ends_at) > now));
+}
 // A deployment can only exchange sessions within its own reviewed pair.
 const PAIRS: Record<Workspace, string>[] = [
   { admin: "https://kruxt-admin.vercel.app", platform: "https://kruxt-platform.vercel.app" },

@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { useAuth } from "./auth-context";
+import { isCurrentGymOwner } from "@kruxt/ui/workspace-session";
 import { createAdminSupabaseClient, StaffAccessService } from "@/services";
 
 const SELECTED_GYM_STORAGE_KEY = "kruxt:selected-gym-id";
@@ -151,6 +152,23 @@ export function GymProvider({ children }: { children: ReactNode }) {
       const storedSupportSessionId = readSupportSessionId();
       let requestedGymId = readRequestedGymId();
       setSupportSessionId(storedSupportSessionId);
+
+      // Recheck direct ownership here. Never fall back to another gym or an operator override.
+      if (!storedSupportSessionId && new URLSearchParams(window.location.search).get("source") === "platform") {
+        const target = new URLSearchParams(window.location.search).get("gymId");
+        if (!target) throw new Error("Missing gym destination.");
+        const owner = await supabase.from("gym_memberships")
+          .select("gym_id,user_id,role,membership_status,started_at,ends_at")
+          .eq("gym_id", target).eq("user_id", user.id).eq("role", "leader").maybeSingle();
+        if (owner.error) throw owner.error;
+        if (!isCurrentGymOwner(owner.data, target, user.id)) {
+          throw Object.assign(new Error("Gym ownership required."), { code: "ADMIN_STAFF_ACCESS_DENIED" });
+        }
+        const gym = await supabase.from("gyms").select("id,name").eq("id", target).single();
+        if (gym.error || !gym.data) throw new Error("Gym unavailable.");
+        await selectGym(gym.data);
+        return;
+      }
 
       if (!requestedGymId && storedSupportSessionId) {
         const { data: supportSession, error: supportSessionError } = await supabase

@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openWorkspace, receiveWorkspace, resolveWorkspaceOrigin, trustedWorkspaceOrigin } from "./workspace-session.ts";
+import { isCurrentGymOwner, openWorkspace, receiveWorkspace, resolveWorkspaceOrigin, trustedWorkspaceOrigin } from "./workspace-session.ts";
+
+test("direct gym switching requires current ownership of the exact user and gym", () => {
+  const row = { user_id: "one", gym_id: "gym", role: "leader", membership_status: "active",
+    started_at: "2026-01-01T00:00:00Z", ends_at: null };
+  const now = Date.parse(row.started_at);
+  assert.equal(isCurrentGymOwner(row, "gym", "one", now), true);
+  for (const change of [{ user_id: "two" }, { gym_id: "other" }, { role: "officer" }, { role: "founder" },
+    { membership_status: "paused" }, { started_at: null }, { started_at: "2099-01-01" },
+    { ends_at: "unknown" }, { ends_at: row.started_at }]) {
+    assert.equal(isCurrentGymOwner({ ...row, ...change }, "gym", "one", now), false);
+  }
+});
 
 const platform = "https://kruxt-platform.vercel.app";
 const admin = "https://kruxt-admin.vercel.app";
